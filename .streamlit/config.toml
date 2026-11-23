@@ -1,0 +1,6 @@
+# Privacy first: no telemetry, and only reachable from this machine.
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "localhost"

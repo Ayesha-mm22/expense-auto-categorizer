@@ -227,3 +227,10 @@ __marimo__/
 .venv/
 .idea/
 .vscode/
+
+# SpendSense: never commit real financial data or trained models
+data/raw/*
+!data/raw/.gitkeep
+data/user/
+models/*
+!models/.gitkeep
