@@ -28,6 +28,7 @@ Most people never categorize these by hand, so they don't know where their money
 - 📥 **CSV import** from any bank, with flexible column mapping (signed amount *or* separate debit/credit columns, day-first dates, `1.234,56` / `(45.00)` / `12.50 DR` amounts)
 - 🧹 **Text normalization**: strips card numbers, dates, times, phone numbers, reference codes and boilerplate
 - 🧠 **Hybrid categorizer**: your corrections → keyword rules → ML model → confidence score
+- 🗄️ **Transaction history**: imports are saved to a local SQLite database, so you can import statements over time (from several accounts) and browse any date range. Overlapping statements are de-duplicated automatically.
 - 🙋 **Human-in-the-loop**: low-confidence predictions go to a "Needs review" queue; corrections apply immediately and retrain the model
 - 📊 **Dashboard**: monthly spend by category, trends, top merchants
 - 🔔 **Budget alerts** at 80% and when a category passes its monthly limit
@@ -125,7 +126,15 @@ streamlit run app/streamlit_app.py
 
 The dashboard trains a model automatically on first run if none exists.
 
-**Using your own bank CSV:** pick *Upload bank CSV* in the sidebar. Columns are auto-detected; fix them in *Column mapping* if needed. Nothing is uploaded anywhere: the file is processed in memory on your machine.
+**Importing your bank statements:** open **📥 Import a bank statement** in the sidebar, pick or create an account (e.g. "Emirates NBD current"), and upload a CSV. Columns are auto-detected; check the parsed preview and fix the mapping or the date format (day-first vs month-first) if needed, then click **Import**. Transactions are categorized and saved to `data/user/spendsense.db`, a local SQLite file (git-ignored, unencrypted). Use **Period** in the sidebar to view any date range, and the **📥 Imports** tab to see or undo past imports. Want to try it without real data? On an empty history, click *Load the synthetic sample as a demo account*, or switch the sidebar to *Sample data (demo)*.
+
+**Duplicate detection.** You can import overlapping statements (say Jan–Mar, then Feb–Apr); rows already stored are skipped. Few banks export a reliable unique ID, so each row is matched on the strongest key the file offers:
+
+1. The bank's **transaction ID** (e.g. Wise, Monzo), if every row has one and they're unique.
+2. Otherwise **date + amount + description**, plus the **time** and **running balance** when the file has them. The balance after each transaction tells two identical same-day purchases apart.
+3. Identical rows within a file are counted, so if the database already has two "CAFE 15.00 on 3 Mar" rows and a new file has three, exactly one is added.
+
+Re-uploading the exact same file into the same account is recognized and ignored. Duplicates are checked per account, so the same purchase in two different accounts isn't merged.
 
 **Training on your own labeled data:** any CSV with a description, amount and `category` column works:
 
@@ -133,7 +142,7 @@ The dashboard trains a model automatically on first run if none exists.
 python -m spendsense.train --data data/raw/my_labeled.csv --model svm
 ```
 
-Corrections you save in the app live in `data/user/corrections.csv` (git-ignored). They override predictions for identical transactions straight away and are added to the training data (weighted 3×) when you click **Retrain**.
+Corrections you save in the app are stored on the transaction in the database and in `data/user/corrections.csv` (git-ignored). They override predictions for identical transactions straight away and are added to the training data (weighted 3×) when you click **Retrain**. Retraining re-categorizes your stored history, except rows you corrected by hand.
 
 Live demo: _<Streamlit Community Cloud / Hugging Face Spaces link>_
 
@@ -148,7 +157,7 @@ spendsense/
 ├── .streamlit/config.toml      # Telemetry off, localhost only
 ├── data/
 │   ├── raw/                    # Your real data (git-ignored, never committed)
-│   ├── user/                   # Your corrections + budgets (git-ignored)
+│   ├── user/                   # Your database, corrections + budgets (git-ignored)
 │   └── sample/                 # Synthetic sample data
 ├── models/                     # Trained models (git-ignored)
 ├── notebooks/
@@ -167,6 +176,7 @@ spendsense/
 │   ├── train.py                # Training + evaluation
 │   ├── predict.py              # Hybrid inference + confidence
 │   ├── corrections.py          # Human-in-the-loop corrections store
+│   ├── store.py                # SQLite transaction history + duplicate detection
 │   ├── budget.py               # Budget alerts
 │   └── synth.py                # Synthetic data generator
 ├── tests/
@@ -199,6 +209,8 @@ The suite covers parsing, normalization, rules, budgets, training/evaluation, co
 ## 🛣️ Roadmap
 
 - [ ] Sentence-transformer model (Model C)
+- [ ] Encrypted database (SQLCipher) with a passphrase
+- [ ] OFX/QFX import
 - [ ] Custom user-defined categories
 - [ ] Multi-language transaction support
 - [ ] Receipt photo OCR

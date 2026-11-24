@@ -24,16 +24,29 @@ STANDARD_COLUMNS = ["date", "description", "amount"]
 
 _CANDIDATES: dict[str, list[str]] = {
     "date": ["date", "transaction date", "txn date", "posting date", "posted date",
-             "value date", "booking date", "trans date"],
+             "value date", "booking date", "trans date", "started date", "completed date",
+             "created"],
     "description": ["description", "details", "narrative", "narration", "memo",
-                   "transaction details", "particulars", "merchant", "payee", "name",
-                   "transaction description", "reference"],
+                   "transaction details", "particulars", "counter party", "counterparty",
+                   "merchant", "payee", "name", "transaction description", "reference"],
     "amount": ["amount", "value", "transaction amount", "amt", "amount (aed)",
                "amount (usd)", "amount (eur)", "amount (gbp)"],
     "debit": ["debit", "withdrawal", "withdrawals", "money out", "paid out", "debit amount", "dr"],
     "credit": ["credit", "deposit", "deposits", "money in", "paid in", "credit amount", "cr"],
     "category": ["category", "label"],
+    # Optional fields used for duplicate detection when importing into the database.
+    "txn_id": ["transaction id", "transferwise id", "fitid", "txn id", "transaction ref",
+               "transaction reference", "id"],
+    "time": ["time", "transaction time", "txn time"],
+    "balance": ["balance", "running balance", "running bal.", "running bal", "balance (aed)",
+                "balance (usd)", "balance (eur)", "balance (gbp)", "available balance"],
 }
+
+OPTIONAL_FIELDS = ("txn_id", "time", "balance")
+# Fields matched by exact column name only (substring matching causes false hits,
+# e.g. Barclays' "Subcategory" is a payment type, not a spending category).
+_EXACT_ONLY = {"category", "txn_id"}
+_TIME_RE = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?")
 
 
 def _norm_col(name: str) -> str:
@@ -51,7 +64,7 @@ def detect_mapping(columns: list[str]) -> dict[str, str]:
                 break
     # Fallback: substring match for anything still missing.
     for field, candidates in _CANDIDATES.items():
-        if field in mapping:
+        if field in mapping or field in _EXACT_ONLY:
             continue
         for norm, orig in normed.items():
             if orig in mapping.values():
@@ -92,20 +105,49 @@ def parse_amount(value: object) -> float:
     return -num if negative else num
 
 
-def standardize(df: pd.DataFrame, mapping: dict[str, str] | None = None) -> pd.DataFrame:
-    """Convert a raw bank frame into the standard schema."""
-    mapping = {**detect_mapping(list(df.columns)), **(mapping or {})}
+def standardize(df: pd.DataFrame, mapping: dict[str, str | None] | None = None,
+                dayfirst: bool | None = None) -> pd.DataFrame:
+    """Convert a raw bank frame into the standard schema.
+
+    ``dayfirst``: True for DD/MM/YYYY, False for MM/DD/YYYY, None to auto-detect
+    (only possible when some day is > 12; otherwise month-first is assumed).
+
+    A ``None`` value in ``mapping`` disables a field that auto-detection would
+    otherwise pick up (e.g. ``{"balance": None}``).
+
+    Optional output columns, present only when the file has them:
+    ``time`` ("HH:MM:SS"), ``balance`` (float) and ``txn_id`` (str).
+    """
+    merged = {**detect_mapping(list(df.columns)), **(mapping or {})}
+    mapping = {k: v for k, v in merged.items() if v}
     if "description" not in mapping:
         raise ValueError(
             f"Could not find a description column in {list(df.columns)}. "
             "Pass mapping={'description': '<column name>'}."
         )
     out = pd.DataFrame(index=df.index)
-    out["date"] = (
-        pd.to_datetime(df[mapping["date"]], errors="coerce", dayfirst=_looks_dayfirst(df[mapping["date"]]))
-        if "date" in mapping else pd.NaT
-    )
+    time_from_date = None
+    if "date" in mapping:
+        if dayfirst is None:
+            dayfirst = _looks_dayfirst(df[mapping["date"]])
+        parsed = pd.to_datetime(df[mapping["date"]], errors="coerce", dayfirst=dayfirst)
+        # Some banks (e.g. Revolut) put a full timestamp in the date column.
+        if parsed.notna().any() and (parsed.dropna() != parsed.dropna().dt.normalize()).any():
+            time_from_date = parsed.dt.strftime("%H:%M:%S").where(parsed.notna(), None)
+        out["date"] = parsed.dt.normalize()
+    else:
+        out["date"] = pd.NaT
     out["description"] = df[mapping["description"]].astype(str).str.strip()
+
+    if "time" in mapping:
+        out["time"] = df[mapping["time"]].map(parse_time)
+    elif time_from_date is not None:
+        out["time"] = time_from_date
+    if "balance" in mapping:
+        out["balance"] = df[mapping["balance"]].map(parse_amount)
+    if "txn_id" in mapping:
+        ids = df[mapping["txn_id"]].astype(str).str.strip()
+        out["txn_id"] = ids.where(~ids.isin(["", "nan", "None"]), None)
 
     if "amount" in mapping:
         out["amount"] = df[mapping["amount"]].map(parse_amount)
@@ -129,10 +171,20 @@ def standardize(df: pd.DataFrame, mapping: dict[str, str] | None = None) -> pd.D
     return out.reset_index(drop=True)
 
 
+def parse_time(value: object) -> str | None:
+    """Parse '14:32', '14:32:05' or '2024-03-12T14:32:05Z' into 'HH:MM:SS'."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    m = _TIME_RE.search(str(value))
+    if not m:
+        return None
+    h, mi, s = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+    return f"{h:02d}:{mi:02d}:{s:02d}" if h < 24 and mi < 60 and s < 60 else None
+
+
 def _looks_dayfirst(series: pd.Series) -> bool:
     """Heuristic: if any 'a/b/...' date has a > 12, the format is day-first."""
-    sample = series.dropna().astype(str).head(200)
-    for s in sample:
+    for s in series.dropna().astype(str):
         m = re.match(r"^\s*(\d{1,2})[/\-.](\d{1,2})[/\-.]\d{2,4}", s)
         if m:
             if int(m.group(1)) > 12:
@@ -144,7 +196,8 @@ def _looks_dayfirst(series: pd.Series) -> bool:
 
 def load_transactions(
     source: str | Path | IO[bytes] | IO[str],
-    mapping: dict[str, str] | None = None,
+    mapping: dict[str, str | None] | None = None,
+    dayfirst: bool | None = None,
 ) -> pd.DataFrame:
     """Load a bank CSV (path or file-like object) into the standard schema."""
     if isinstance(source, (str, Path)):
@@ -155,4 +208,4 @@ def load_transactions(
             data = data.decode("utf-8-sig", errors="replace")
         raw = pd.read_csv(io.StringIO(data), sep=None, engine="python")
     raw.columns = [str(c).strip() for c in raw.columns]
-    return standardize(raw, mapping)
+    return standardize(raw, mapping, dayfirst)

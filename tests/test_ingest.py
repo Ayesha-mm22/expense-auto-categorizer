@@ -40,6 +40,36 @@ def test_explicit_mapping_and_missing_columns():
         load_transactions(io.StringIO("a,b\n1,2\n"))
 
 
+def test_optional_fields_detected():
+    wise = ('"TransferWise ID",Date,Amount,Currency,Description,"Running Balance"\n'
+            "TRANSFER-1,05-01-2025,-15.00,AED,Card transaction CAFE,485.00\n")
+    df = load_transactions(io.StringIO(wise))
+    assert df.loc[0, "txn_id"] == "TRANSFER-1" and df.loc[0, "balance"] == 485.0
+    monzo = "Transaction ID,Date,Time,Name,Amount\ntx_1,05/01/2025,14:32:05,Cafe,-15\n"
+    df = load_transactions(io.StringIO(monzo))
+    assert df.loc[0, "time"] == "14:32:05" and df.loc[0, "txn_id"] == "tx_1"
+
+
+def test_real_bank_layouts():
+    starling = ("Date,Counter Party,Reference,Type,Amount (GBP),Balance (GBP)\n"
+                "05/01/2025,Citybus,TICKET,CONTACTLESS,-15.5,480.1\n")
+    df = load_transactions(io.StringIO(starling), dayfirst=True)
+    assert df.loc[0, "description"] == "Citybus"
+    assert df.loc[0, "date"].month == 1 and df.loc[0, "balance"] == 480.1
+    barclays = ("Number,Date,Account,Amount,Subcategory,Memo\n"
+                "0,01/08/2025,20-00-00 1234,-12,Contactless,TESCO STORES\n")
+    df = load_transactions(io.StringIO(barclays), dayfirst=True)
+    assert df.loc[0, "description"] == "TESCO STORES"
+    assert "category" not in df.columns  # "Subcategory" is a payment type, not ours
+    assert df.loc[0, "date"].month == 8
+
+
+def test_mapping_none_disables_field():
+    csv = "Date,Description,Amount,Balance\n2025-01-01,CAFE,-15,485\n"
+    assert "balance" not in load_transactions(io.StringIO(csv), {"balance": None}).columns
+
+
 def test_detect_mapping():
     m = detect_mapping(["Posting Date", "Description", "Debit", "Credit", "Balance"])
-    assert m == {"date": "Posting Date", "description": "Description", "debit": "Debit", "credit": "Credit"}
+    assert m == {"date": "Posting Date", "description": "Description", "debit": "Debit", "credit": "Credit",
+                 "balance": "Balance"}
