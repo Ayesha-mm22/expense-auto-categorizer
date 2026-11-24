@@ -108,10 +108,11 @@ From `reports/errors_unseen_merchant.csv` and the per-category scores:
 
 ## 🚀 Quick Start
 
-```bash
+```powershell
 git clone https://github.com/<your-username>/spendsense.git
 cd spendsense
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m venv .venv
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
 # Generate synthetic data and train (also writes the evaluation report to reports/)
