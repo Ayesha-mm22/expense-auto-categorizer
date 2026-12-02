@@ -31,18 +31,22 @@ class BudgetStatus:
         return f"{self.category}: {self.spent:,.2f} / {self.limit:,.2f}"
 
 
-def monthly_spend(df: pd.DataFrame) -> pd.DataFrame:
-    """Spending (positive numbers) per month and category. Income/transfers excluded."""
-    d = df[(df["amount"] < 0) & ~df["category"].isin(["Income", "Transfers"])].copy()
+NON_SPENDING = frozenset({"Income", "Transfers"})
+
+
+def monthly_spend(df: pd.DataFrame, non_spending: set[str] | frozenset[str] = NON_SPENDING) -> pd.DataFrame:
+    """Spending (positive numbers) per month and category, excluding ``non_spending``."""
+    d = df[(df["amount"] < 0) & ~df["category"].isin(list(non_spending))].copy()
     d["month"] = pd.to_datetime(d["date"]).dt.to_period("M").astype(str)
     d["spent"] = -d["amount"]
     return d.groupby(["month", "category"], as_index=False)["spent"].sum()
 
 
 def check_budgets(df: pd.DataFrame, budgets: dict[str, float], month: str | None = None,
-                  warn_ratio: float = WARN_RATIO) -> list[BudgetStatus]:
+                  warn_ratio: float = WARN_RATIO,
+                  non_spending: set[str] | frozenset[str] = NON_SPENDING) -> list[BudgetStatus]:
     """Compare a month's spend against limits. Defaults to the latest month in the data."""
-    spend = monthly_spend(df)
+    spend = monthly_spend(df, non_spending)
     if spend.empty:
         return []
     month = month or spend["month"].max()

@@ -27,7 +27,8 @@ Most people never categorize these by hand, so they don't know where their money
 
 - 📥 **CSV import** from any bank, with flexible column mapping (signed amount *or* separate debit/credit columns, day-first dates, `1.234,56` / `(45.00)` / `12.50 DR` amounts)
 - 🧹 **Text normalization**: strips card numbers, dates, times, phone numbers, reference codes and boilerplate
-- 🧠 **Hybrid categorizer**: your corrections → keyword rules → ML model → confidence score
+- 🧠 **Hybrid categorizer**: your corrections → your keywords → built-in keyword rules → ML model → confidence score
+- 🏷️ **Custom categories**: add your own (e.g. Kids, Pets, Coffee) with optional keywords; the model learns them from your corrections
 - 🗄️ **Transaction history**: imports are saved to a local SQLite database, so you can import statements over time (from several accounts) and browse any date range. Overlapping statements are de-duplicated automatically.
 - 🙋 **Human-in-the-loop**: low-confidence predictions go to a "Needs review" queue; corrections apply immediately and retrain the model
 - 📊 **Dashboard**: monthly spend by category, trends, top merchants
@@ -59,6 +60,15 @@ Most people never categorize these by hand, so they don't know where their money
 ## 🗂️ Categories
 
 `Groceries` · `Dining` · `Transport` · `Utilities` · `Rent/Housing` · `Shopping` · `Entertainment & Subscriptions` · `Health` · `Education` · `Travel` · `Transfers` · `Income` · `Other`
+
+**Your own categories.** In the **🏷️ Categories** tab you can add categories on top of these (stored in `data/user/categories.json`):
+
+- **Keywords** (optional) act as your own rules and are checked *before* the built-in rules, so `starbucks` → *Coffee* wins over the built-in *Dining* rule. Keywords match whole words in the cleaned description.
+- **Corrections** into a custom category apply straight away to identical transactions, and the ML model learns the category the next time you **Retrain**. A handful of examples is usually enough for distinctive merchants.
+- **Counts as spending**: untick it for money you move rather than spend (e.g. *Savings*, *Investments*), so it's left out of spending totals and budgets, like *Transfers*.
+- **Editing or deleting** re-categorizes your stored history. When you delete a category, transactions you corrected into it by hand move to a category you choose, saved corrections and its budget are updated, and the model stops predicting it immediately, even before retraining.
+
+Built-in categories can't be renamed or deleted.
 
 ---
 
@@ -177,6 +187,7 @@ spendsense/
 │   ├── predict.py              # Hybrid inference + confidence
 │   ├── corrections.py          # Human-in-the-loop corrections store
 │   ├── store.py                # SQLite transaction history + duplicate detection
+│   ├── categories.py           # User-defined categories + keyword rules
 │   ├── budget.py               # Budget alerts
 │   └── synth.py                # Synthetic data generator
 ├── tests/
@@ -204,14 +215,14 @@ The suite covers parsing, normalization, rules, budgets, training/evaluation, co
 - Trained mostly on synthetic data; accuracy on real bank formats will vary
 - The keyword rules and synthetic merchants are UAE-flavoured (DEWA, Salik, Carrefour…); edit `rules.py` / `synth.py` for your region
 - English-language descriptions only (for now)
-- Categories are fixed; custom categories are on the roadmap
+- Custom categories can't be renamed yet (delete and re-create instead), and the model only learns them from your corrections
 
 ## 🛣️ Roadmap
 
 - [ ] Sentence-transformer model (Model C)
 - [ ] Encrypted database (SQLCipher) with a passphrase
 - [ ] OFX/QFX import
-- [ ] Custom user-defined categories
+- [x] Custom user-defined categories
 - [ ] Multi-language transaction support
 - [ ] Receipt photo OCR
 - [ ] Recurring subscription detection

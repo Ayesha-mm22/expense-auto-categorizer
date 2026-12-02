@@ -21,9 +21,9 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from spendsense import CATEGORIES  # noqa: E402
 from spendsense.budget import check_budgets, load_budgets, save_budgets  # noqa: E402
-from spendsense.corrections import load_corrections, save_corrections  # noqa: E402
+from spendsense.categories import CategoryRegistry  # noqa: E402
+from spendsense.corrections import load_corrections, reassign_category, save_corrections  # noqa: E402
 from spendsense.ingest import detect_mapping, load_transactions  # noqa: E402
 from spendsense.predict import Categorizer  # noqa: E402
 from spendsense.store import Store  # noqa: E402
@@ -34,6 +34,7 @@ USER_DIR = Path(os.environ.get("SPENDSENSE_USER_DIR", ROOT / "data/user"))
 DB_PATH = USER_DIR / "spendsense.db"
 CORRECTIONS_PATH = USER_DIR / "corrections.csv"
 BUDGETS_PATH = USER_DIR / "budgets.json"
+CATEGORIES_PATH = USER_DIR / "categories.json"
 SAMPLE_PATH = ROOT / "data/sample/transactions.csv"
 MODEL_PATH = ROOT / "models/categorizer.joblib"
 RESULTS_MD = ROOT / "reports/results.md"
@@ -41,7 +42,6 @@ FIGURES = ROOT / "reports/figures"
 
 MODE_DB, MODE_SAMPLE = "My transactions", "Sample data (demo)"
 NEW_ACCOUNT = "➕ New account…"
-NOT_SPENDING = ["Transfers", "Income"]
 
 st.set_page_config(page_title="SpendSense", page_icon="💸", layout="wide")
 
@@ -61,13 +61,15 @@ def ensure_sample_and_model() -> None:
 
 
 @st.cache_resource
-def get_categorizer(model_mtime: float, corrections_mtime: float, threshold: float) -> Categorizer:
-    # mtimes are part of the cache key, so retraining / new corrections invalidate it.
-    return Categorizer.load(MODEL_PATH, CORRECTIONS_PATH, threshold=threshold)
+def get_categorizer(model_mtime: float, corrections_mtime: float, categories_mtime: float,
+                    threshold: float) -> Categorizer:
+    # mtimes are part of the cache key, so retraining / corrections / category edits invalidate it.
+    return Categorizer.load(MODEL_PATH, CORRECTIONS_PATH, CATEGORIES_PATH, threshold=threshold)
 
 
 def fresh_categorizer(threshold: float) -> Categorizer:
-    return get_categorizer(_mtime(MODEL_PATH), _mtime(CORRECTIONS_PATH), threshold)
+    return get_categorizer(_mtime(MODEL_PATH), _mtime(CORRECTIONS_PATH), _mtime(CATEGORIES_PATH),
+                           threshold)
 
 
 @st.cache_resource
@@ -81,6 +83,9 @@ def flash(msg: str, kind: str = "success") -> None:
 
 ensure_sample_and_model()
 store = get_store(str(DB_PATH))
+registry = CategoryRegistry(CATEGORIES_PATH)
+ALL_CATS = registry.all()
+NOT_SPENDING = registry.non_spending()
 
 # ----------------------------------------------------------------------------- sidebar
 st.sidebar.title("💸 SpendSense")
@@ -194,7 +199,8 @@ if mode == MODE_DB:
         selected_ids = accounts.loc[accounts["name"].isin(picked), "id"].tolist() or None
     bounds = store.date_bounds()
 else:
-    sample_key = f"sample-{_mtime(SAMPLE_PATH)}-{_mtime(MODEL_PATH)}-{_mtime(CORRECTIONS_PATH)}-{threshold}"
+    sample_key = (f"sample-{_mtime(SAMPLE_PATH)}-{_mtime(MODEL_PATH)}-{_mtime(CORRECTIONS_PATH)}-"
+                  f"{_mtime(CATEGORIES_PATH)}-{threshold}")
     if st.session_state.get("sample_key") != sample_key:
         base = load_transactions(SAMPLE_PATH).drop(columns=["category", "merchant"], errors="ignore")
         st.session_state["sample_df"] = categorizer.predict(base)
@@ -261,9 +267,9 @@ if st.sidebar.button("🔁 Retrain model with corrections", disabled=n_corr == 0
     flash(f"Model retrained on {len(rows):,} rows; {changed:,} stored transaction(s) re-categorized.")
     st.rerun()
 
-tab_dash, tab_review, tab_tx, tab_budget, tab_imports, tab_model = st.tabs(
+tab_dash, tab_review, tab_tx, tab_budget, tab_cats, tab_imports, tab_model = st.tabs(
     ["📊 Dashboard", f"🙋 Needs review ({n_review})", "📄 Transactions", "🔔 Budgets",
-     "📥 Imports", "🧠 Model"]
+     "🏷️ Categories", "📥 Imports", "🧠 Model"]
 )
 
 spend = df[(df["amount"] < 0) & ~df["category"].isin(NOT_SPENDING)]
@@ -280,7 +286,7 @@ with tab_dash:
     budgets = load_budgets(BUDGETS_PATH)
     if budgets and len(df):
         latest = df["month"].max()
-        for s in check_budgets(df, budgets, latest):
+        for s in check_budgets(df, budgets, latest, non_spending=NOT_SPENDING):
             if s.level == "over":
                 st.error(f"🚨 {latest} · " + s.message)
             elif s.level == "warning":
@@ -329,7 +335,7 @@ with tab_review:
                 "id": None,  # hidden
                 "confirm": st.column_config.CheckboxColumn("✓", help="Tick to save this row as-is"),
                 "date": st.column_config.DateColumn(format="YYYY-MM-DD"),
-                "category": st.column_config.SelectboxColumn("Category", options=CATEGORIES, required=True),
+                "category": st.column_config.SelectboxColumn("Category", options=ALL_CATS, required=True),
                 "confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=1, format="%.2f"),
                 "amount": st.column_config.NumberColumn(format="%.2f"),
             },
@@ -352,7 +358,7 @@ with tab_review:
 # ----------------------------------------------------------------------------- transactions
 with tab_tx:
     f1, f2 = st.columns([2, 1])
-    cats = f1.multiselect("Filter categories", CATEGORIES)
+    cats = f1.multiselect("Filter categories", ALL_CATS)
     q = f2.text_input("Search description")
     t = df if not cats else df[df["category"].isin(cats)]
     if q:
@@ -371,7 +377,7 @@ with tab_budget:
     st.write("Set a monthly limit per category (0 = no budget). Alerts show on the dashboard "
              "at 80% and when you go over.")
     budgets = load_budgets(BUDGETS_PATH)
-    spend_cats = [c for c in CATEGORIES if c not in NOT_SPENDING]
+    spend_cats = registry.spending()
     with st.form("budgets"):
         bcols = st.columns(3)
         new = {c: bcols[i % 3].number_input(c, min_value=0.0, step=50.0, value=float(budgets.get(c, 0.0)))
@@ -383,12 +389,83 @@ with tab_budget:
     if budgets and len(df):
         months = sorted(df["month"].unique(), reverse=True)
         m = st.selectbox("Month", months)
-        status = check_budgets(df, budgets, m)
+        status = check_budgets(df, budgets, m, non_spending=NOT_SPENDING)
         st.dataframe(pd.DataFrame([{"category": s.category, "spent": s.spent, "limit": s.limit,
                                     "used": min(s.ratio, 1.5) * 100, "status": s.level} for s in status]),
                      hide_index=True, width="stretch",
                      column_config={"used": st.column_config.ProgressColumn(min_value=0, max_value=150,
                                                                             format="%.0f%%")})
+
+# ----------------------------------------------------------------------------- categories
+def apply_category_change(msg: str) -> None:
+    """Re-run the categorizer over stored history after categories change, then report."""
+    get_categorizer.clear()
+    changed = store.recategorize(fresh_categorizer(threshold))
+    flash(f"{msg} {changed:,} stored transaction(s) re-categorized." if changed else msg)
+
+
+with tab_cats:
+    st.write("Add your own categories on top of the built-in ones. **Keywords** work like your own "
+             "rules and are checked before the built-in rules (e.g. `starbucks, costa` → *Coffee*). "
+             "You can also just correct transactions into a new category in the review queue; the "
+             "model learns it the next time you **Retrain**.")
+    st.caption("Built-in: " + " · ".join(c for c in ALL_CATS if not registry.is_custom(c)))
+
+    counts = store.category_counts()
+    st.subheader("Your categories")
+    if registry.custom:
+        st.dataframe(pd.DataFrame([{"category": c.name, "keywords": ", ".join(c.keywords),
+                                    "counts as spending": c.is_spending,
+                                    "stored transactions": counts.get(c.name, 0)}
+                                   for c in registry.custom]), hide_index=True, width="stretch")
+    else:
+        st.info("No custom categories yet.")
+
+    with st.form("add_category", clear_on_submit=True):
+        st.markdown("**Add a category**")
+        a1, a2 = st.columns([1, 2])
+        new_name = a1.text_input("Name", placeholder="e.g. Kids", key="new_cat_name")
+        new_kw = a2.text_input("Keywords (comma-separated, optional)",
+                               placeholder="e.g. toys r us, hamleys, nursery", key="new_cat_kw")
+        new_spend = st.checkbox("Counts as spending (include in totals and budgets)", value=True,
+                                key="new_cat_spend", help="Untick for things like Savings or Investments.")
+        if st.form_submit_button("Add category", type="primary"):
+            try:
+                cat = registry.add(new_name, new_kw, new_spend)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                apply_category_change(f"Added category '{cat.name}'.")
+                st.rerun()
+
+    if registry.custom:
+        st.markdown("**Edit or delete a category**")
+        names = [c.name for c in registry.custom]
+        sel = st.selectbox("Category", names, key="edit_cat")
+        cur = registry.get(sel)
+        with st.form(f"edit_category_{sel}"):
+            kw = st.text_input("Keywords", value=", ".join(cur.keywords))
+            sp = st.checkbox("Counts as spending", value=cur.is_spending)
+            if st.form_submit_button("Save changes"):
+                registry.update(sel, kw, sp)
+                apply_category_change(f"Updated '{sel}'.")
+                st.rerun()
+        targets = [c for c in ALL_CATS if c != sel]
+        d1, d2 = st.columns([2, 1])
+        target = d1.selectbox(f"When deleting '{sel}', move its hand-corrected transactions to",
+                              targets, index=targets.index("Other"), key="del_target")
+        sure = d1.checkbox(f"Yes, delete '{sel}'", key="del_confirm")
+        st.caption("Transactions you corrected by hand move to the chosen category; all others are "
+                   "re-categorized automatically. Saved corrections and its budget are updated too.")
+        if d2.button("🗑️ Delete category", disabled=not sure, key="del_cat"):
+            store.reassign_category(sel, target)
+            reassign_category(sel, target, CORRECTIONS_PATH)
+            budgets = load_budgets(BUDGETS_PATH)
+            if budgets.pop(sel, None) is not None:
+                save_budgets(budgets, BUDGETS_PATH)
+            registry.remove(sel)
+            apply_category_change(f"Deleted '{sel}'.")
+            st.rerun()
 
 # ----------------------------------------------------------------------------- imports
 with tab_imports:
