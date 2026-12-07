@@ -39,6 +39,17 @@ def save_corrections(rows: pd.DataFrame, path: str | Path = DEFAULT_PATH) -> int
     return len(new)
 
 
+def reassign_category(old: str, new: str, path: str | Path = DEFAULT_PATH) -> int:
+    """Change saved corrections from category ``old`` to ``new``. Returns rows changed."""
+    path = Path(path)
+    df = load_corrections(path)
+    mask = df["category"] == old
+    if mask.any():
+        df.loc[mask, "category"] = new
+        df.to_csv(path, index=False)
+    return int(mask.sum())
+
+
 def correction_lookup(path: str | Path = DEFAULT_PATH) -> dict[str, str]:
     """Map normalized description -> user-chosen category (exact-match memory)."""
     df = load_corrections(path)

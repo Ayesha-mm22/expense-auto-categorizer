@@ -279,6 +279,15 @@ class Store:
                 [(cat, int(tid)) for tid, cat in updates.items()])
         return len(updates)
 
+    def reassign_category(self, old: str, new: str) -> int:
+        """Move every transaction in category ``old`` to ``new``. Returns rows changed."""
+        with self._conn() as c:
+            return c.execute("UPDATE transactions SET category = ? WHERE category = ?", (new, old)).rowcount
+
+    def category_counts(self) -> dict[str, int]:
+        with self._conn() as c:
+            return dict(c.execute("SELECT category, COUNT(*) FROM transactions GROUP BY category").fetchall())
+
     def recategorize(self, categorizer) -> int:
         """Re-run the categorizer on all rows the user hasn't corrected. Returns rows changed."""
         with self._conn() as c:
