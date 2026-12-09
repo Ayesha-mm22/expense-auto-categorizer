@@ -29,7 +29,7 @@ def test_evaluate_runs(data):
 
 
 def test_hybrid_prediction(model_path, tmp_path):
-    cat = Categorizer.load(model_path, tmp_path / "none.csv")
+    cat = Categorizer.load(model_path, tmp_path / "none.csv", tmp_path / "cats.json")
     df = pd.DataFrame({
         "date": ["2025-01-01"] * 3,
         "description": ["POS 1234 CARREFOUR DUBAI", "SUNSET LAGOON CAFE 12/03", "QWXZ PLORB"],
@@ -52,7 +52,7 @@ def test_corrections_override(model_path, tmp_path):
     save_corrections(row, corr)
     save_corrections(row, corr)  # duplicates collapse
     assert len(load_corrections(corr)) == 1
-    out = Categorizer.load(model_path, corr).predict(
+    out = Categorizer.load(model_path, corr, tmp_path / "cats.json").predict(
         pd.DataFrame({"date": ["2025-02-01"], "description": ["POS 77 CARREFOUR DUBAI 01/02"], "amount": [-40.0]}))
     assert out.loc[0, "category"] == "Shopping" and out.loc[0, "source"] == "correction"
 
